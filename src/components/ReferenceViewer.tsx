@@ -1,0 +1,533 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Contrast,
+  Copy,
+  ExternalLink,
+  FlipHorizontal2,
+  FlipVertical2,
+  FolderOpen,
+  Lock,
+  PanelRightClose,
+  PanelRightOpen,
+  PictureInPicture2,
+  Plus,
+  RotateCcw,
+  Trash2,
+  Unlock,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { api, mediaUrl } from "../api";
+import { renderPdfPageToCanvas } from "../pdfThumb";
+import type { Board, Pin } from "../types";
+
+interface ReferenceViewerProps {
+  pin: Pin;
+  boards: Board[];
+  onClose: () => void;
+  onPinUpdated: (pin: Pin) => void;
+  onDeleted: (pinId: string) => void;
+  onNotify: (msg: string) => void;
+}
+
+export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
+  pin,
+  boards,
+  onClose,
+  onPinUpdated,
+  onDeleted,
+  onNotify,
+}) => {
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [flipH, setFlipH] = useState(false);
+  const [flipV, setFlipV] = useState(false);
+  const [grayscale, setGrayscale] = useState(false);
+  const [showInspector, setShowInspector] = useState(true);
+
+  const [title, setTitle] = useState(pin.title);
+  const [notes, setNotes] = useState(pin.notes);
+  const [sourceUrl, setSourceUrl] = useState(pin.source_url);
+  const [pageDate, setPageDate] = useState(pin.page_date ?? "");
+  const [newTag, setNewTag] = useState("");
+
+  // PDF multi-page state
+  const [pdfPage, setPdfPage] = useState(1);
+  const [pdfNumPages, setPdfNumPages] = useState(1);
+  const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const draggingRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
+    null
+  );
+
+  useEffect(() => {
+    setTitle(pin.title);
+    setNotes(pin.notes);
+    setSourceUrl(pin.source_url);
+    setPageDate(pin.page_date ?? "");
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setPdfPage(1);
+  }, [pin.id]);
+
+  // Render PDF page when viewing a PDF
+  useEffect(() => {
+    if (pin.media_type !== "pdf" || !pdfCanvasRef.current) return;
+    let cancelled = false;
+    renderPdfPageToCanvas(mediaUrl(pin.file_path), pdfPage, pdfCanvasRef.current, 1100)
+      .then((res) => {
+        if (!cancelled) setPdfNumPages(res.numPages);
+      })
+      .catch((err) => console.error("PDF render error:", err));
+    return () => {
+      cancelled = true;
+    };
+  }, [pin.file_path, pin.media_type, pdfPage]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.isContentEditable;
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (inInput) return;
+
+      if (e.key === "h" || e.key === "H") setFlipH((v) => !v);
+      else if (e.key === "v" || e.key === "V") setFlipV((v) => !v);
+      else if (e.key === "g" || e.key === "G") setGrayscale((v) => !v);
+      else if (e.key === "0") {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        void handleCopyImage();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  const handleCopyImage = async () => {
+    try {
+      await api.copyPinToClipboard(pin.id);
+      onNotify("Image copied to clipboard");
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const saveMetadata = async (patch?: Partial<{ title: string; notes: string; source_url: string; page_date: string | null }>) => {
+    const updated = await api.updatePin({
+      id: pin.id,
+      title: patch?.title ?? title,
+      notes: patch?.notes ?? notes,
+      source_url: patch?.source_url ?? sourceUrl,
+      page_date: patch?.page_date !== undefined ? patch.page_date : pageDate || null,
+    });
+    onPinUpdated(updated);
+  };
+
+  const handleAddTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTag.trim()) return;
+    const updated = await api.addTagToPin(pin.id, newTag.trim());
+    onPinUpdated(updated);
+    setNewTag("");
+  };
+
+  const toggleBoard = async (boardId: string) => {
+    if (pin.board_ids.includes(boardId)) {
+      await api.removePinFromBoard(pin.id, boardId);
+    } else {
+      await api.assignPinToBoard(pin.id, boardId);
+    }
+    const refreshed = await api.getPin(pin.id);
+    if (refreshed) onPinUpdated(refreshed);
+  };
+
+  const displaySrc =
+    pin.media_type === "image" || pin.media_type === "svg"
+      ? mediaUrl(pin.file_path)
+      : pin.thumb_path
+      ? mediaUrl(pin.thumb_path)
+      : "";
+
+  const transformStyle: React.CSSProperties = {
+    transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom * (flipH ? -1 : 1)}, ${
+      zoom * (flipV ? -1 : 1)
+    })`,
+    filter: grayscale ? "grayscale(100%)" : "none",
+    transition: draggingRef.current ? "none" : "transform 0.08s ease-out",
+    maxWidth: "88%",
+    maxHeight: "88%",
+    objectFit: "contain",
+    cursor: zoom > 1 ? "grab" : "default",
+    userSelect: "none",
+  };
+
+  return (
+    <div className="viewer-backdrop" onClick={onClose}>
+      <div
+        className="viewer-canvas-area"
+        onClick={(e) => e.stopPropagation()}
+        onWheel={(e) => {
+          e.preventDefault();
+          const factor = e.deltaY < 0 ? 1.12 : 0.89;
+          setZoom((z) => Math.max(0.2, Math.min(12, z * factor)));
+        }}
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          draggingRef.current = {
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: pan.x,
+            origY: pan.y,
+          };
+        }}
+        onMouseMove={(e) => {
+          if (!draggingRef.current) return;
+          setPan({
+            x: draggingRef.current.origX + (e.clientX - draggingRef.current.startX),
+            y: draggingRef.current.origY + (e.clientY - draggingRef.current.startY),
+          });
+        }}
+        onMouseUp={() => {
+          draggingRef.current = null;
+        }}
+        onMouseLeave={() => {
+          draggingRef.current = null;
+        }}
+      >
+        <div className="viewer-toolbar">
+          <button
+            className="icon-btn"
+            title="Zoom out"
+            onClick={() => setZoom((z) => Math.max(0.2, z * 0.8))}
+          >
+            <ZoomOut size={16} />
+          </button>
+          <span style={{ fontSize: 12, minWidth: 44, textAlign: "center", color: "#e4e4e7" }}>
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            className="icon-btn"
+            title="Zoom in"
+            onClick={() => setZoom((z) => Math.min(12, z * 1.25))}
+          >
+            <ZoomIn size={16} />
+          </button>
+          <button
+            className="icon-btn"
+            title="Reset view (0)"
+            onClick={() => {
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+              setFlipH(false);
+              setFlipV(false);
+              setGrayscale(false);
+            }}
+          >
+            <RotateCcw size={15} />
+          </button>
+
+          <div style={{ width: 1, height: 18, background: "rgba(255,255,255,0.14)", margin: "0 2px" }} />
+
+          <button
+            className={`icon-btn ${flipH ? "active" : ""}`}
+            title="Flip Horizontal (H)"
+            onClick={() => setFlipH((v) => !v)}
+          >
+            <FlipHorizontal2 size={16} />
+          </button>
+          <button
+            className={`icon-btn ${flipV ? "active" : ""}`}
+            title="Flip Vertical (V)"
+            onClick={() => setFlipV((v) => !v)}
+          >
+            <FlipVertical2 size={16} />
+          </button>
+          <button
+            className={`icon-btn ${grayscale ? "active" : ""}`}
+            title="Grayscale Value Check (G)"
+            onClick={() => setGrayscale((v) => !v)}
+          >
+            <Contrast size={16} />
+          </button>
+
+          <div style={{ width: 1, height: 18, background: "rgba(255,255,255,0.14)", margin: "0 2px" }} />
+
+          <button
+            className={`icon-btn ${pin.is_private ? "active" : ""}`}
+            title={pin.is_private ? "Make public" : "Mark as private"}
+            onClick={async () => {
+              const updated = await api.updatePin({
+                id: pin.id,
+                is_private: !pin.is_private,
+              });
+              onPinUpdated(updated);
+              onNotify(updated.is_private ? "Moved to Private" : "Removed from Private");
+            }}
+          >
+            {pin.is_private ? <Lock size={16} /> : <Unlock size={16} />}
+          </button>
+          <button className="icon-btn" title="Copy Image (Ctrl+C)" onClick={() => void handleCopyImage()}>
+            <Copy size={16} />
+          </button>
+          <button
+            className="icon-btn"
+            title="Pop out Always-on-Top window"
+            onClick={() => void api.openReferenceWindow(pin.id)}
+          >
+            <PictureInPicture2 size={16} />
+          </button>
+          <button
+            className="icon-btn"
+            title={showInspector ? "Hide inspector" : "Show inspector"}
+            onClick={() => setShowInspector((s) => !s)}
+          >
+            {showInspector ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
+          </button>
+          <button className="icon-btn" title="Close (Esc)" onClick={onClose}>
+            <X size={17} />
+          </button>
+        </div>
+
+        {pin.media_type === "video" ? (
+          <video
+            src={mediaUrl(pin.file_path)}
+            controls
+            autoPlay
+            loop
+            style={transformStyle}
+            onMouseDown={(e) => e.stopPropagation()}
+          />
+        ) : pin.media_type === "pdf" ? (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+            <canvas ref={pdfCanvasRef} style={transformStyle} />
+            <div
+              style={{
+                position: "absolute",
+                bottom: 18,
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                background: "rgba(24,24,28,0.9)",
+                padding: "6px 12px",
+                borderRadius: 8,
+                border: "1px solid rgba(255,255,255,0.14)",
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <button
+                className="icon-btn"
+                disabled={pdfPage <= 1}
+                onClick={() => setPdfPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <span style={{ color: "#e4e4e7", fontSize: 12 }}>
+                Page {pdfPage} / {pdfNumPages}
+              </span>
+              <button
+                className="icon-btn"
+                disabled={pdfPage >= pdfNumPages}
+                onClick={() => setPdfPage((p) => Math.min(pdfNumPages, p + 1))}
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
+          </div>
+        ) : displaySrc ? (
+          <img src={displaySrc} alt={pin.title} draggable={false} style={transformStyle} />
+        ) : (
+          <div style={{ color: "var(--text-muted)" }}>
+            No embedded preview for this file. Use "Open in External App" in the inspector.
+          </div>
+        )}
+      </div>
+
+      {showInspector && (
+        <aside className="viewer-inspector" onClick={(e) => e.stopPropagation()}>
+          <div className="field-group">
+            <label className="field-label">Title</label>
+            <input
+              className="input-box"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              onBlur={() => void saveMetadata()}
+            />
+          </div>
+
+          <div className="field-group">
+            <label className="field-label">Notes</label>
+            <textarea
+              className="textarea-box"
+              rows={4}
+              placeholder="Lighting notes, pose thoughts, sketchbook study..."
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              onBlur={() => void saveMetadata()}
+            />
+          </div>
+
+          <div className="field-group">
+            <label className="field-label">Source URL</label>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="input-box"
+                placeholder="https://..."
+                value={sourceUrl}
+                onChange={(e) => setSourceUrl(e.target.value)}
+                onBlur={() => void saveMetadata()}
+              />
+              {sourceUrl && (
+                <a
+                  href={sourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn"
+                  style={{ padding: "6px 8px" }}
+                  title="Open source link"
+                >
+                  <ExternalLink size={14} />
+                </a>
+              )}
+            </div>
+          </div>
+
+          <div className="field-group">
+            <label className="field-label">Sketchbook / Study Date</label>
+            <input
+              type="date"
+              className="input-box"
+              value={pageDate}
+              onChange={(e) => {
+                setPageDate(e.target.value);
+                void saveMetadata({ page_date: e.target.value || null });
+              }}
+            />
+          </div>
+
+          {pin.dominant_colors.length > 0 && (
+            <div className="field-group">
+              <label className="field-label">Palette (click to copy hex)</label>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {pin.dominant_colors.map((hex) => (
+                  <button
+                    key={hex}
+                    className="btn"
+                    style={{ padding: "4px 8px", gap: 6 }}
+                    onClick={() => {
+                      navigator.clipboard.writeText(hex);
+                      onNotify(`Copied ${hex}`);
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 14,
+                        height: 14,
+                        borderRadius: 4,
+                        backgroundColor: hex,
+                        border: "1px solid rgba(255,255,255,0.2)",
+                      }}
+                    />
+                    <span style={{ fontSize: 11 }}>{hex}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="field-group">
+            <label className="field-label">Tags</label>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {pin.tags.map((tag) => (
+                <span key={tag.id} className="tag-chip">
+                  #{tag.name}
+                  <button
+                    className="icon-btn"
+                    style={{ padding: 1 }}
+                    onClick={async () => {
+                      const updated = await api.removeTagFromPin(pin.id, tag.id);
+                      onPinUpdated(updated);
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+            <form onSubmit={handleAddTag} style={{ display: "flex", gap: 6, marginTop: 4 }}>
+              <input
+                className="input-box"
+                placeholder="Add tag..."
+                value={newTag}
+                onChange={(e) => setNewTag(e.target.value)}
+              />
+              <button type="submit" className="btn" style={{ padding: "6px 10px" }}>
+                <Plus size={14} />
+              </button>
+            </form>
+          </div>
+
+          <div className="field-group">
+            <label className="field-label">Boards</label>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 150, overflowY: "auto" }}>
+              {boards.map((b) => (
+                <label
+                  key={b.id}
+                  style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={pin.board_ids.includes(b.id)}
+                    onChange={() => void toggleBoard(b.id)}
+                  />
+                  <span>{b.name}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="field-group" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+            <span>
+              Format: {pin.mime_type} • {pin.width}×{pin.height} •{" "}
+              {(pin.file_size / 1024).toFixed(1)} KB
+            </span>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: "auto" }}>
+            <button className="btn" onClick={() => void api.openInExternalApp(pin.id)}>
+              <ExternalLink size={14} /> Open in Default App
+            </button>
+            <button className="btn" onClick={() => void api.revealInExplorer(pin.id)}>
+              <FolderOpen size={14} /> Reveal in Explorer
+            </button>
+            <button
+              className="btn"
+              style={{ color: "#fb7185" }}
+              onClick={async () => {
+                if (window.confirm("Delete this reference permanently from your library?")) {
+                  await api.deletePin(pin.id);
+                  onDeleted(pin.id);
+                  onClose();
+                }
+              }}
+            >
+              <Trash2 size={14} /> Delete Reference
+            </button>
+          </div>
+        </aside>
+      )}
+    </div>
+  );
+};
