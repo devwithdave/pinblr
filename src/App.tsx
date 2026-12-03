@@ -422,6 +422,7 @@ const MainApp: React.FC = () => {
         <ReferenceViewer
           pin={activePin}
           boards={boards}
+          allTags={tags}
           onClose={() => setActivePin(null)}
           onPinUpdated={handlePinUpdated}
           onDeleted={(pinId) => {

@@ -22,11 +22,12 @@ import {
 } from "lucide-react";
 import { api, mediaUrl } from "../api";
 import { renderPdfPageToCanvas } from "../pdfThumb";
-import type { Board, Pin } from "../types";
+import type { Board, Pin, Tag } from "../types";
 
 interface ReferenceViewerProps {
   pin: Pin;
   boards: Board[];
+  allTags: Tag[];
   onClose: () => void;
   onPinUpdated: (pin: Pin) => void;
   onDeleted: (pinId: string) => void;
@@ -36,6 +37,7 @@ interface ReferenceViewerProps {
 export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
   pin,
   boards,
+  allTags,
   onClose,
   onPinUpdated,
   onDeleted,
@@ -53,6 +55,8 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
   const [sourceUrl, setSourceUrl] = useState(pin.source_url);
   const [pageDate, setPageDate] = useState(pin.page_date ?? "");
   const [newTag, setNewTag] = useState("");
+  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const [tagHighlight, setTagHighlight] = useState(-1);
 
   // PDF multi-page state
   const [pdfPage, setPdfPage] = useState(1);
@@ -136,12 +140,31 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
     onPinUpdated(updated);
   };
 
-  const handleAddTag = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTag.trim()) return;
-    const updated = await api.addTagToPin(pin.id, newTag.trim());
+  const tagSuggestions = React.useMemo(() => {
+    const q = newTag.trim().toLowerCase();
+    const assigned = new Set(pin.tags.map((t) => t.id));
+    return allTags
+      .filter((t) => !assigned.has(t.id) && (!q || t.name.toLowerCase().includes(q)))
+      .slice(0, 8);
+  }, [allTags, pin.tags, newTag]);
+
+  const addTagName = async (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const updated = await api.addTagToPin(pin.id, trimmed);
     onPinUpdated(updated);
     setNewTag("");
+    setTagHighlight(-1);
+    setTagMenuOpen(false);
+  };
+
+  const handleAddTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (tagHighlight >= 0 && tagHighlight < tagSuggestions.length) {
+      await addTagName(tagSuggestions[tagHighlight].name);
+      return;
+    }
+    await addTagName(newTag);
   };
 
   const toggleBoard = async (boardId: string) => {
@@ -466,17 +489,60 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
                 </span>
               ))}
             </div>
-            <form onSubmit={handleAddTag} style={{ display: "flex", gap: 6, marginTop: 4 }}>
-              <input
-                className="input-box"
-                placeholder="Add tag..."
-                value={newTag}
-                onChange={(e) => setNewTag(e.target.value)}
-              />
-              <button type="submit" className="btn" style={{ padding: "6px 10px" }}>
-                <Plus size={14} />
-              </button>
-            </form>
+            <div className="tag-input-wrap">
+              <form onSubmit={handleAddTag} style={{ display: "flex", gap: 6 }}>
+                <input
+                  className="input-box"
+                  placeholder="Add tag..."
+                  value={newTag}
+                  onFocus={() => setTagMenuOpen(true)}
+                  onBlur={() => setTimeout(() => setTagMenuOpen(false), 120)}
+                  onChange={(e) => {
+                    setNewTag(e.target.value);
+                    setTagMenuOpen(true);
+                    setTagHighlight(-1);
+                  }}
+                  onKeyDown={(e) => {
+                    if (!tagMenuOpen || tagSuggestions.length === 0) return;
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setTagHighlight((i) => Math.min(tagSuggestions.length - 1, i + 1));
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setTagHighlight((i) => Math.max(-1, i - 1));
+                    } else if (e.key === "Escape") {
+                      e.stopPropagation();
+                      setTagMenuOpen(false);
+                      setTagHighlight(-1);
+                    }
+                  }}
+                />
+                <button type="submit" className="btn" style={{ padding: "6px 10px" }}>
+                  <Plus size={14} />
+                </button>
+              </form>
+
+              {tagMenuOpen && tagSuggestions.length > 0 && (
+                <div className="tag-autocomplete">
+                  {tagSuggestions.map((tag, idx) => (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      className={`tag-suggestion ${idx === tagHighlight ? "active" : ""}`}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        void addTagName(tag.name);
+                      }}
+                    >
+                      <span>#{tag.name}</span>
+                      <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                        {tag.pin_count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="field-group">

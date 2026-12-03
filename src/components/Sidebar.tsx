@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   BookOpen,
   ChevronDown,
@@ -86,6 +86,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [newIsSketchbook, setNewIsSketchbook] = useState(false);
   const [newIsPrivate, setNewIsPrivate] = useState(false);
   const [dragOverBoardId, setDragOverBoardId] = useState<string | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("pinblr_sidebar_width"));
+    return Number.isFinite(saved) && saved >= 220 && saved <= 520 ? saved : 280;
+  });
+  const [isResizing, setIsResizing] = useState(false);
+
+  useEffect(() => {
+    if (!isResizing) return;
+    const onMouseMove = (e: MouseEvent) => {
+      const next = Math.max(220, Math.min(520, e.clientX));
+      setSidebarWidth(next);
+    };
+    const onMouseUp = () => {
+      setIsResizing(false);
+    };
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+  }, [isResizing]);
+
+  useEffect(() => {
+    localStorage.setItem("pinblr_sidebar_width", String(sidebarWidth));
+  }, [sidebarWidth]);
 
   const visibleBoards = showPrivateBoards ? boards : boards.filter((b) => !b.is_private);
 
@@ -222,7 +248,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" style={{ width: `${sidebarWidth}px` }}>
+      <div
+        className={`sidebar-resizer ${isResizing ? "resizing" : ""}`}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          setIsResizing(true);
+        }}
+        title="Drag to resize sidebar"
+      />
       <div className="sidebar-header">
         <div className="brand">
           <span className="brand-dot">P</span>
