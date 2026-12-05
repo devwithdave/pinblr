@@ -78,7 +78,10 @@ export const api = {
     source_url?: string;
     page_date?: string | null;
     is_private?: boolean;
+    dominant_colors?: string[];
   }) => invoke<Pin>("update_pin", { input }),
+  reextractPinColors: (pinId: string) =>
+    invoke<Pin>("reextract_pin_colors", { pinId }),
   deletePin: (pinId: string) => invoke<void>("delete_pin", { pinId }),
 
   assignPinToBoard: (pinId: string, boardId: string) =>

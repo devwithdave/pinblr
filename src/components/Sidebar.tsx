@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   BookOpen,
+  Check,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -10,6 +11,7 @@ import {
   Lock,
   Moon,
   Plus,
+  RotateCcw,
   Sun,
   Trash2,
   Edit3,
@@ -18,7 +20,7 @@ import {
 } from "lucide-react";
 import type { Board, QuickView, Tag } from "../types";
 
-const PRESET_COLORS = [
+const DEFAULT_SWATCHES = [
   "#e11d48",
   "#ea580c",
   "#eab308",
@@ -112,6 +114,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   useEffect(() => {
     localStorage.setItem("pinblr_sidebar_width", String(sidebarWidth));
   }, [sidebarWidth]);
+
+  const [swatches, setSwatches] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("pinblr_filter_swatches");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore invalid storage
+    }
+    return DEFAULT_SWATCHES;
+  });
+  const [editingSwatches, setEditingSwatches] = useState(false);
+
+  useEffect(() => {
+    localStorage.setItem("pinblr_filter_swatches", JSON.stringify(swatches));
+  }, [swatches]);
 
   const visibleBoards = showPrivateBoards ? boards : boards.filter((b) => !b.is_private);
 
@@ -385,40 +405,109 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="sidebar-section">
           <div className="section-label">
             <span>Dominant Color</span>
-            {selectedColor && (
+            <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+              {editingSwatches && (
+                <>
+                  <button
+                    className="icon-btn"
+                    title="Add color swatch"
+                    onClick={() => setSwatches((s) => [...s, "#e11d48"])}
+                  >
+                    <Plus size={13} />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    title="Reset default swatches"
+                    onClick={() => setSwatches(DEFAULT_SWATCHES)}
+                  >
+                    <RotateCcw size={12} />
+                  </button>
+                </>
+              )}
               <button
-                className="icon-btn"
-                title="Clear color filter"
-                onClick={() => onSelectColor(null)}
+                className={`icon-btn ${editingSwatches ? "active" : ""}`}
+                title={editingSwatches ? "Done editing swatches" : "Customize color swatches"}
+                onClick={() => setEditingSwatches((v) => !v)}
               >
-                <X size={13} />
+                {editingSwatches ? <Check size={13} /> : <Edit3 size={12} />}
               </button>
-            )}
+              {selectedColor && (
+                <button
+                  className="icon-btn"
+                  title="Clear color filter"
+                  onClick={() => onSelectColor(null)}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
           </div>
           <div className="color-palette-grid">
-            {PRESET_COLORS.map((hex) => (
-              <button
-                key={hex}
-                className={`color-swatch-btn ${selectedColor === hex ? "active" : ""}`}
-                style={{ backgroundColor: hex }}
-                title={hex}
-                onClick={() => onSelectColor(selectedColor === hex ? null : hex)}
-              />
-            ))}
-            <input
-              type="color"
-              value={selectedColor ?? "#e11d48"}
-              onChange={(e) => onSelectColor(e.target.value)}
-              title="Pick custom color"
-              style={{
-                width: 24,
-                height: 24,
-                border: "none",
-                background: "transparent",
-                padding: 0,
-                cursor: "pointer",
-              }}
-            />
+            {swatches.map((hex, idx) =>
+              editingSwatches ? (
+                <div
+                  key={`${idx}-${hex}`}
+                  style={{ position: "relative", display: "inline-flex", alignItems: "center" }}
+                >
+                  <input
+                    type="color"
+                    value={/^#[0-9a-fA-F]{6}$/.test(hex) ? hex : "#e11d48"}
+                    title={`Edit swatch ${hex}`}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSwatches((prev) => prev.map((c, i) => (i === idx ? val : c)));
+                      if (selectedColor === hex) onSelectColor(val);
+                    }}
+                    style={{
+                      width: 24,
+                      height: 24,
+                      border: "1px solid var(--border)",
+                      borderRadius: 6,
+                      background: "transparent",
+                      padding: 0,
+                      cursor: "pointer",
+                    }}
+                  />
+                  {swatches.length > 1 && (
+                    <button
+                      type="button"
+                      title="Remove swatch"
+                      onClick={() => {
+                        setSwatches((prev) => prev.filter((_, i) => i !== idx));
+                        if (selectedColor === hex) onSelectColor(null);
+                      }}
+                      style={{
+                        position: "absolute",
+                        top: -5,
+                        right: -5,
+                        width: 14,
+                        height: 14,
+                        borderRadius: "50%",
+                        border: "1px solid var(--border)",
+                        background: "var(--bg-elev)",
+                        color: "var(--text)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        padding: 0,
+                        cursor: "pointer",
+                        fontSize: 9,
+                      }}
+                    >
+                      <X size={9} />
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <button
+                  key={`${idx}-${hex}`}
+                  className={`color-swatch-btn ${selectedColor === hex ? "active" : ""}`}
+                  style={{ backgroundColor: hex }}
+                  title={hex}
+                  onClick={() => onSelectColor(selectedColor === hex ? null : hex)}
+                />
+              )
+            )}
           </div>
         </div>
 

@@ -267,14 +267,17 @@ fn extract_clip_preview(bytes: &[u8]) -> Result<DynamicImage, String> {
 }
 
 /// Quantize pixels into coarse 24-level RGB buckets and return up to `count` distinct hex colors.
+/// Prioritizes chromatic/saturated accents so sketches on white/grey paper surface their colors.
 pub fn extract_dominant_colors(img: &DynamicImage, count: usize) -> Vec<String> {
-    let small = img.resize(64, 64, FilterType::Nearest).to_rgba8();
+    let small = img.resize(96, 96, FilterType::Nearest).to_rgba8();
     let mut buckets: HashMap<(u8, u8, u8), usize> = HashMap::new();
+    let mut total_opaque: usize = 0;
 
     for px in small.pixels() {
         if px[3] < 128 {
             continue;
         }
+        total_opaque += 1;
         // Quantize to step 24 to group nearby shades cleanly
         let r = (px[0] / 24) * 24 + 12;
         let g = (px[1] / 24) * 24 + 12;
@@ -282,22 +285,65 @@ pub fn extract_dominant_colors(img: &DynamicImage, count: usize) -> Vec<String> 
         *buckets.entry((r.min(255), g.min(255), b.min(255))).or_insert(0) += 1;
     }
 
-    let mut ranked: Vec<((u8, u8, u8), usize)> = buckets.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    let min_chromatic_pixels = (total_opaque / 400).max(2);
+    let mut chromatic: Vec<((u8, u8, u8), f64)> = Vec::new();
+    let mut neutral: Vec<((u8, u8, u8), usize)> = Vec::new();
 
-    let mut chosen: Vec<(u8, u8, u8)> = Vec::new();
-    for (rgb, _) in ranked {
-        let too_close = chosen.iter().any(|c| {
+    for (rgb, cnt) in buckets {
+        let max_c = rgb.0.max(rgb.1).max(rgb.2);
+        let min_c = rgb.0.min(rgb.1).min(rgb.2);
+        let chroma = max_c - min_c;
+        if chroma >= 28 && cnt >= min_chromatic_pixels {
+            let score = (cnt as f64) * (1.0 + (chroma as f64 / 255.0) * 18.0);
+            chromatic.push((rgb, score));
+        } else {
+            neutral.push((rgb, cnt));
+        }
+    }
+
+    chromatic.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    neutral.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let is_distinct = |chosen: &[(u8, u8, u8)], rgb: (u8, u8, u8)| -> bool {
+        !chosen.iter().any(|c| {
             let dr = c.0 as i32 - rgb.0 as i32;
             let dg = c.1 as i32 - rgb.1 as i32;
             let db = c.2 as i32 - rgb.2 as i32;
             (dr * dr + dg * dg + db * db) < (36 * 36)
-        });
-        if !too_close {
-            chosen.push(rgb);
-            if chosen.len() >= count {
-                break;
-            }
+        })
+    };
+
+    let mut chosen: Vec<(u8, u8, u8)> = Vec::new();
+    let chromatic_cap = if neutral.is_empty() || count <= 1 {
+        count
+    } else {
+        count - 1
+    };
+
+    for (rgb, _) in &chromatic {
+        if chosen.len() >= chromatic_cap {
+            break;
+        }
+        if is_distinct(&chosen, *rgb) {
+            chosen.push(*rgb);
+        }
+    }
+
+    for (rgb, _) in &neutral {
+        if chosen.len() >= count {
+            break;
+        }
+        if is_distinct(&chosen, *rgb) {
+            chosen.push(*rgb);
+        }
+    }
+
+    for (rgb, _) in &chromatic {
+        if chosen.len() >= count {
+            break;
+        }
+        if is_distinct(&chosen, *rgb) {
+            chosen.push(*rgb);
         }
     }
 
@@ -305,6 +351,39 @@ pub fn extract_dominant_colors(img: &DynamicImage, count: usize) -> Vec<String> 
         .into_iter()
         .map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"))
         .collect()
+}
+
+/// Re-run dominant color extraction on an existing pin's image or cached thumbnail.
+pub fn reextract_pin_colors(
+    storage: &PortableStorage,
+    db: &Database,
+    pin_id: &str,
+) -> Result<Pin, String> {
+    let pin = db
+        .get_pin(pin_id)?
+        .ok_or_else(|| "Pin not found".to_string())?;
+    let target_rel = if pin.media_type == "image" {
+        &pin.file_path
+    } else if !pin.thumb_path.is_empty() && pin.media_type != "svg" {
+        &pin.thumb_path
+    } else {
+        return Err("No raster image available to analyze for this file type".to_string());
+    };
+
+    let abs = storage.resolve_relative(target_rel)?;
+    let img = image::open(&abs)
+        .map_err(|e| format!("Failed to decode image for color extraction: {e}"))?;
+    let colors = extract_dominant_colors(&img, 5);
+
+    db.update_pin(crate::db::UpdatePinInput {
+        id: pin_id.to_string(),
+        title: None,
+        notes: None,
+        source_url: None,
+        page_date: None,
+        is_private: None,
+        dominant_colors: Some(colors),
+    })
 }
 
 /// Copy a pin's full image (or extracted thumbnail for art/pdf/video) to the OS clipboard.
@@ -389,5 +468,42 @@ mod tests {
         assert!(pin2.board_ids.contains(&board.id));
 
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn test_extract_colors_finds_splash_of_color_on_white_paper() {
+        // 200x200 white/grey paper with small yellow, blue, and pink crayon patches (~1% each)
+        let mut img = RgbaImage::from_pixel(200, 200, image::Rgba([230, 230, 232, 255]));
+        for y in 10..30 {
+            for x in 10..30 {
+                img.put_pixel(x, y, image::Rgba([235, 200, 25, 255])); // yellow
+            }
+            for x in 40..60 {
+                img.put_pixel(x, y, image::Rgba([45, 95, 195, 255])); // blue
+            }
+            for x in 70..90 {
+                img.put_pixel(x, y, image::Rgba([215, 55, 125, 255])); // pink
+            }
+        }
+        for y in 120..160 {
+            for x in 10..80 {
+                img.put_pixel(x, y, image::Rgba([140, 140, 142, 255])); // grey shadow
+            }
+        }
+
+        let colors = extract_dominant_colors(&DynamicImage::ImageRgba8(img), 5);
+        assert_eq!(colors.len(), 5);
+        // Must surface all 3 distinct chromatic hues instead of 5 monochrome greys
+        let chromatic_count = colors
+            .iter()
+            .filter(|hex| {
+                let c = hex.trim_start_matches('#');
+                let r = u8::from_str_radix(&c[0..2], 16).unwrap();
+                let g = u8::from_str_radix(&c[2..4], 16).unwrap();
+                let b = u8::from_str_radix(&c[4..6], 16).unwrap();
+                r.max(g).max(b) - r.min(g).min(b) >= 28
+            })
+            .count();
+        assert!(chromatic_count >= 3, "Expected >=3 chromatic colors, got {colors:?}");
     }
 }

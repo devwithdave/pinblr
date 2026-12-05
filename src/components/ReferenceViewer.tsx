@@ -12,7 +12,9 @@ import {
   PanelRightClose,
   PanelRightOpen,
   PictureInPicture2,
+  Pipette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Unlock,
@@ -57,6 +59,13 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
   const [newTag, setNewTag] = useState("");
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
   const [tagHighlight, setTagHighlight] = useState(-1);
+  const [localColors, setLocalColors] = useState<string[]>(pin.dominant_colors);
+  const colorSaveTimerRef = useRef<number | null>(null);
+  const [eyedropperActive, setEyedropperActive] = useState(false);
+  const [hoveredColor, setHoveredColor] = useState<string | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // PDF multi-page state
   const [pdfPage, setPdfPage] = useState(1);
@@ -72,10 +81,18 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
     setNotes(pin.notes);
     setSourceUrl(pin.source_url);
     setPageDate(pin.page_date ?? "");
+    setLocalColors(pin.dominant_colors);
+    setEyedropperActive(false);
+    setHoveredColor(null);
+    sampleCanvasRef.current = null;
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setPdfPage(1);
   }, [pin.id]);
+
+  useEffect(() => {
+    setLocalColors(pin.dominant_colors);
+  }, [pin.dominant_colors]);
 
   // Render PDF page when viewing a PDF
   useEffect(() => {
@@ -100,7 +117,12 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable;
       if (e.key === "Escape") {
-        onClose();
+        if (eyedropperActive) {
+          setEyedropperActive(false);
+          setHoveredColor(null);
+        } else {
+          onClose();
+        }
         return;
       }
       if (inInput) return;
@@ -108,6 +130,10 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
       if (e.key === "h" || e.key === "H") setFlipH((v) => !v);
       else if (e.key === "v" || e.key === "V") setFlipV((v) => !v);
       else if (e.key === "g" || e.key === "G") setGrayscale((v) => !v);
+      else if (e.key === "i" || e.key === "I") {
+        setEyedropperActive((v) => !v);
+        setHoveredColor(null);
+      }
       else if (e.key === "0") {
         setZoom(1);
         setPan({ x: 0, y: 0 });
@@ -167,6 +193,25 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
     await addTagName(newTag);
   };
 
+  const saveColors = (nextColors: string[], immediate = false) => {
+    setLocalColors(nextColors);
+    if (colorSaveTimerRef.current !== null) {
+      window.clearTimeout(colorSaveTimerRef.current);
+    }
+    const commit = async () => {
+      const updated = await api.updatePin({
+        id: pin.id,
+        dominant_colors: nextColors,
+      });
+      onPinUpdated(updated);
+    };
+    if (immediate) {
+      void commit();
+    } else {
+      colorSaveTimerRef.current = window.setTimeout(() => void commit(), 180);
+    }
+  };
+
   const toggleBoard = async (boardId: string) => {
     if (pin.board_ids.includes(boardId)) {
       await api.removePinFromBoard(pin.id, boardId);
@@ -175,6 +220,84 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
     }
     const refreshed = await api.getPin(pin.id);
     if (refreshed) onPinUpdated(refreshed);
+  };
+
+  const sampleColorAtPoint = (clientX: number, clientY: number): string | null => {
+    const targetEl =
+      pin.media_type === "pdf"
+        ? pdfCanvasRef.current
+        : pin.media_type === "video"
+        ? videoRef.current
+        : imgRef.current;
+    if (!targetEl) return null;
+
+    const rect = targetEl.getBoundingClientRect();
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom
+    ) {
+      return null;
+    }
+
+    let u = (clientX - rect.left) / rect.width;
+    let v = (clientY - rect.top) / rect.height;
+    if (flipH) u = 1 - u;
+    if (flipV) v = 1 - v;
+
+    try {
+      let ctx: CanvasRenderingContext2D | null = null;
+      let w = 0;
+      let h = 0;
+
+      if (targetEl instanceof HTMLCanvasElement) {
+        w = targetEl.width;
+        h = targetEl.height;
+        ctx = targetEl.getContext("2d", { willReadFrequently: true });
+      } else if (targetEl instanceof HTMLImageElement) {
+        w = targetEl.naturalWidth || targetEl.width;
+        h = targetEl.naturalHeight || targetEl.height;
+        if (w <= 0 || h <= 0) return null;
+        if (
+          !sampleCanvasRef.current ||
+          sampleCanvasRef.current.width !== w ||
+          sampleCanvasRef.current.height !== h
+        ) {
+          const c = document.createElement("canvas");
+          c.width = w;
+          c.height = h;
+          const cctx = c.getContext("2d", { willReadFrequently: true });
+          if (!cctx) return null;
+          cctx.drawImage(targetEl, 0, 0, w, h);
+          sampleCanvasRef.current = c;
+        }
+        ctx = sampleCanvasRef.current.getContext("2d", { willReadFrequently: true });
+      } else if (targetEl instanceof HTMLVideoElement) {
+        w = targetEl.videoWidth;
+        h = targetEl.videoHeight;
+        if (w <= 0 || h <= 0) return null;
+        const c = sampleCanvasRef.current ?? document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const cctx = c.getContext("2d", { willReadFrequently: true });
+        if (!cctx) return null;
+        cctx.drawImage(targetEl, 0, 0, w, h);
+        sampleCanvasRef.current = c;
+        ctx = cctx;
+      }
+
+      if (!ctx || w <= 0 || h <= 0) return null;
+      const px = Math.max(0, Math.min(w - 1, Math.floor(u * w)));
+      const py = Math.max(0, Math.min(h - 1, Math.floor(v * h)));
+      const data = ctx.getImageData(px, py, 1, 1).data;
+      const toHex = (n: number) => n.toString(16).padStart(2, "0");
+      return `#${toHex(data[0])}${toHex(data[1])}${toHex(data[2])}`;
+    } catch {
+      return null;
+    }
   };
 
   const displaySrc =
@@ -193,7 +316,7 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
     maxWidth: "88%",
     maxHeight: "88%",
     objectFit: "contain",
-    cursor: zoom > 1 ? "grab" : "default",
+    cursor: eyedropperActive ? "crosshair" : zoom > 1 ? "grab" : "default",
     userSelect: "none",
   };
 
@@ -201,14 +324,30 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
     <div className="viewer-backdrop" onClick={onClose}>
       <div
         className="viewer-canvas-area"
-        onClick={(e) => e.stopPropagation()}
+        style={{ cursor: eyedropperActive ? "crosshair" : undefined }}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (eyedropperActive) {
+            const hex = sampleColorAtPoint(e.clientX, e.clientY);
+            if (hex) {
+              if (!localColors.includes(hex)) {
+                saveColors([...localColors, hex], true);
+              }
+              onNotify(`Picked ${hex}`);
+              if (!e.shiftKey) {
+                setEyedropperActive(false);
+                setHoveredColor(null);
+              }
+            }
+          }
+        }}
         onWheel={(e) => {
           e.preventDefault();
           const factor = e.deltaY < 0 ? 1.12 : 0.89;
           setZoom((z) => Math.max(0.2, Math.min(12, z * factor)));
         }}
         onMouseDown={(e) => {
-          if (e.button !== 0) return;
+          if (e.button !== 0 || eyedropperActive) return;
           draggingRef.current = {
             startX: e.clientX,
             startY: e.clientY,
@@ -217,6 +356,10 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
           };
         }}
         onMouseMove={(e) => {
+          if (eyedropperActive) {
+            setHoveredColor(sampleColorAtPoint(e.clientX, e.clientY));
+            return;
+          }
           if (!draggingRef.current) return;
           setPan({
             x: draggingRef.current.origX + (e.clientX - draggingRef.current.startX),
@@ -228,9 +371,14 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
         }}
         onMouseLeave={() => {
           draggingRef.current = null;
+          setHoveredColor(null);
         }}
       >
-        <div className="viewer-toolbar">
+        <div
+          className="viewer-toolbar"
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
           <button
             className="icon-btn"
             title="Zoom out"
@@ -285,6 +433,41 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
           >
             <Contrast size={16} />
           </button>
+          <button
+            className={`icon-btn ${eyedropperActive ? "active" : ""}`}
+            title="Pick Color from Image (I)"
+            onClick={() => {
+              setEyedropperActive((v) => !v);
+              setHoveredColor(null);
+            }}
+          >
+            <Pipette size={16} />
+          </button>
+          {eyedropperActive && (
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                padding: "2px 6px",
+                borderRadius: 6,
+                background: "rgba(255,255,255,0.08)",
+                fontSize: 11,
+                color: "#e4e4e7",
+              }}
+            >
+              <span
+                style={{
+                  width: 12,
+                  height: 12,
+                  borderRadius: 3,
+                  backgroundColor: hoveredColor ?? "transparent",
+                  border: "1px solid rgba(255,255,255,0.3)",
+                }}
+              />
+              {hoveredColor ?? "Click image"}
+            </span>
+          )}
 
           <div style={{ width: 1, height: 18, background: "rgba(255,255,255,0.14)", margin: "0 2px" }} />
 
@@ -326,12 +509,16 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
 
         {pin.media_type === "video" ? (
           <video
+            ref={videoRef}
+            crossOrigin="anonymous"
             src={mediaUrl(pin.file_path)}
-            controls
+            controls={!eyedropperActive}
             autoPlay
             loop
             style={transformStyle}
-            onMouseDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => {
+              if (!eyedropperActive) e.stopPropagation();
+            }}
           />
         ) : pin.media_type === "pdf" ? (
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
@@ -370,7 +557,17 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
             </div>
           </div>
         ) : displaySrc ? (
-          <img src={displaySrc} alt={pin.title} draggable={false} style={transformStyle} />
+          <img
+            ref={imgRef}
+            crossOrigin="anonymous"
+            src={displaySrc}
+            alt={pin.title}
+            draggable={false}
+            style={transformStyle}
+            onLoad={() => {
+              sampleCanvasRef.current = null;
+            }}
+          />
         ) : (
           <div style={{ color: "var(--text-muted)" }}>
             No embedded preview for this file. Use "Open in External App" in the inspector.
@@ -440,35 +637,114 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
             />
           </div>
 
-          {pin.dominant_colors.length > 0 && (
-            <div className="field-group">
-              <label className="field-label">Palette (click to copy hex)</label>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                {pin.dominant_colors.map((hex) => (
-                  <button
-                    key={hex}
-                    className="btn"
-                    style={{ padding: "4px 8px", gap: 6 }}
-                    onClick={() => {
-                      navigator.clipboard.writeText(hex);
-                      onNotify(`Copied ${hex}`);
-                    }}
-                  >
-                    <span
-                      style={{
-                        width: 14,
-                        height: 14,
-                        borderRadius: 4,
-                        backgroundColor: hex,
-                        border: "1px solid rgba(255,255,255,0.2)",
-                      }}
-                    />
-                    <span style={{ fontSize: 11 }}>{hex}</span>
-                  </button>
-                ))}
+          <div className="field-group">
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <label className="field-label">Palette (edit swatch or click hex)</label>
+              <div style={{ display: "flex", gap: 4 }}>
+                <button
+                  className={`icon-btn ${eyedropperActive ? "active" : ""}`}
+                  title="Pick color from image (I)"
+                  onClick={() => {
+                    setEyedropperActive((v) => !v);
+                    setHoveredColor(null);
+                  }}
+                >
+                  <Pipette size={13} />
+                </button>
+                <button
+                  className="icon-btn"
+                  title="Auto-detect colors from image"
+                  onClick={async () => {
+                    try {
+                      const updated = await api.reextractPinColors(pin.id);
+                      onPinUpdated(updated);
+                      onNotify("Re-detected color palette");
+                    } catch (err) {
+                      onNotify(String(err));
+                    }
+                  }}
+                >
+                  <RefreshCw size={13} />
+                </button>
+                <button
+                  className="icon-btn"
+                  title="Add color to palette"
+                  onClick={() => saveColors([...localColors, "#e11d48"], true)}
+                >
+                  <Plus size={14} />
+                </button>
               </div>
             </div>
-          )}
+            {eyedropperActive && (
+              <div style={{ fontSize: 11.5, color: "var(--accent-hover)" }}>
+                Eyedropper active: click the image to add a color (hold Shift for multiple, Esc to cancel).
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {localColors.length === 0 ? (
+                <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  No palette colors. Click + to add or Re-detect.
+                </span>
+              ) : (
+                localColors.map((hex, idx) => (
+                  <div
+                    key={`${idx}-${hex}`}
+                    className="btn"
+                    style={{ padding: "3px 6px", gap: 5, cursor: "default" }}
+                  >
+                    <input
+                      type="color"
+                      value={/^#[0-9a-fA-F]{6}$/.test(hex) ? hex : "#888888"}
+                      title="Edit this color"
+                      onChange={(e) => {
+                        const next = [...localColors];
+                        next[idx] = e.target.value;
+                        saveColors(next);
+                      }}
+                      style={{
+                        width: 16,
+                        height: 16,
+                        padding: 0,
+                        border: "none",
+                        borderRadius: 4,
+                        background: "transparent",
+                        cursor: "pointer",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        padding: 0,
+                        fontSize: 11,
+                        cursor: "pointer",
+                      }}
+                      title="Copy hex"
+                      onClick={() => {
+                        navigator.clipboard.writeText(hex);
+                        onNotify(`Copied ${hex}`);
+                      }}
+                    >
+                      {hex}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ padding: 1 }}
+                      title="Remove color"
+                      onClick={() => {
+                        const next = localColors.filter((_, i) => i !== idx);
+                        saveColors(next, true);
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
 
           <div className="field-group">
             <label className="field-label">Tags</label>

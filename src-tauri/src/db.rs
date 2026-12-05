@@ -101,6 +101,7 @@ pub struct UpdatePinInput {
     pub source_url: Option<String>,
     pub page_date: Option<Option<String>>,
     pub is_private: Option<bool>,
+    pub dominant_colors: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -504,6 +505,15 @@ impl Database {
             conn.execute(
                 "UPDATE pins SET is_private = ?1, updated_at = ?2 WHERE id = ?3",
                 params![if is_private { 1 } else { 0 }, now, input.id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some(ref colors) = input.dominant_colors {
+            let colors_json =
+                serde_json::to_string(colors).unwrap_or_else(|_| "[]".to_string());
+            conn.execute(
+                "UPDATE pins SET dominant_colors = ?1, updated_at = ?2 WHERE id = ?3",
+                params![colors_json, now, input.id],
             )
             .map_err(|e| e.to_string())?;
         }

@@ -152,6 +152,7 @@ pub fn run() {
             commands::reveal_in_explorer,
             commands::open_in_external_app,
             commands::get_storage_info,
+            commands::reextract_pin_colors,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pinblr");

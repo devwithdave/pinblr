@@ -264,3 +264,8 @@ pub fn open_in_external_app(
 pub fn get_storage_info(state: State<'_, AppState>) -> Result<String, String> {
     Ok(state.storage.data_dir.to_string_lossy().to_string())
 }
+
+#[tauri::command]
+pub fn reextract_pin_colors(state: State<'_, AppState>, pin_id: String) -> Result<Pin, String> {
+    media::reextract_pin_colors(&state.storage, &state.db, &pin_id)
+}
