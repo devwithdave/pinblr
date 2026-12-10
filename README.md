@@ -15,6 +15,9 @@ A portable local reference and sketchbook organizer built with Tauri v2, React, 
   - Art files (e.g. `psd`)
 - **Portable Local Storage**: Stores metadata in local SQLite alongside a portable filesystem media directory—no cloud account required.
 
+## Installation
+- Windows executables are in [Releases](https://github.com/devwithdave/pinblr/releases)
+
 ## Tech Stack
 
 - **Desktop / Backend**: [Tauri v2](https://v2.tauri.app/), Rust (`rusqlite`, `image`, `psd`, `arboard`, `zip`, `sha2`)
