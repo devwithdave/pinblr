@@ -101,6 +101,57 @@ const MainApp: React.FC = () => {
 
   const activeBoard = boards.find((b) => b.id === selectedBoardId) ?? null;
   const shouldImportAsPrivate = quickView === "private" || !!activeBoard?.is_private;
+  const visibleSketchbooks = boards.filter(
+    (b) => b.is_sketchbook && (includePrivate || !b.is_private)
+  );
+
+  const handleCreateSketchbook = useCallback(async () => {
+    const name = window.prompt("New sketchbook name:", "My Sketchbook");
+    if (!name || !name.trim()) return null;
+    const created = await api.createBoard({
+      name: name.trim(),
+      is_sketchbook: true,
+      is_private: false,
+    });
+    await refreshMetadata();
+    setQuickView(null);
+    setSelectedBoardId(created.id);
+    setSketchbookMode(true);
+    notify(`Created sketchbook "${created.name}"`);
+    return created;
+  }, [refreshMetadata, notify]);
+
+  const resolveImportTarget = useCallback(async (): Promise<{
+    boardId: string | null;
+    isPrivate: boolean;
+  }> => {
+    if (selectedBoardId) {
+      return { boardId: selectedBoardId, isPrivate: shouldImportAsPrivate };
+    }
+    if (quickView === "sketchbooks") {
+      if (visibleSketchbooks.length > 0) {
+        const target = visibleSketchbooks[0];
+        return { boardId: target.id, isPrivate: target.is_private };
+      }
+      const created = await api.createBoard({
+        name: "My Sketchbook",
+        is_sketchbook: true,
+        is_private: false,
+      });
+      await refreshMetadata();
+      setQuickView(null);
+      setSelectedBoardId(created.id);
+      setSketchbookMode(true);
+      return { boardId: created.id, isPrivate: false };
+    }
+    return { boardId: null, isPrivate: shouldImportAsPrivate };
+  }, [
+    selectedBoardId,
+    shouldImportAsPrivate,
+    quickView,
+    visibleSketchbooks,
+    refreshMetadata,
+  ]);
 
   // Tauri native drag-and-drop for files from Windows Explorer
   useEffect(() => {
@@ -115,7 +166,8 @@ const MainApp: React.FC = () => {
         const paths = event.payload.paths;
         if (paths.length > 0) {
           try {
-            const added = await api.importFiles(paths, selectedBoardId, shouldImportAsPrivate);
+            const target = await resolveImportTarget();
+            const added = await api.importFiles(paths, target.boardId, target.isPrivate);
             notify(`Imported ${added.length} reference${added.length === 1 ? "" : "s"}`);
             await Promise.all([refreshPins(), refreshMetadata()]);
           } catch (err) {
@@ -128,7 +180,7 @@ const MainApp: React.FC = () => {
     return () => {
       unlistenPromise.then((u) => u());
     };
-  }, [selectedBoardId, shouldImportAsPrivate, notify, refreshPins, refreshMetadata]);
+  }, [resolveImportTarget, notify, refreshPins, refreshMetadata]);
 
   // Global Ctrl+V clipboard paste (image bytes or URL)
   useEffect(() => {
@@ -144,12 +196,13 @@ const MainApp: React.FC = () => {
           if (!blob) continue;
           const buf = new Uint8Array(await blob.arrayBuffer());
           const ext = item.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
+          const importTarget = await resolveImportTarget();
           const pin = await api.importBytes(
             Array.from(buf),
             `clipboard_${Date.now()}.${ext}`,
             undefined,
-            selectedBoardId,
-            shouldImportAsPrivate
+            importTarget.boardId,
+            importTarget.isPrivate
           );
           notify(`Pasted "${pin.title}" from clipboard`);
           await Promise.all([refreshPins(), refreshMetadata()]);
@@ -159,7 +212,7 @@ const MainApp: React.FC = () => {
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [selectedBoardId, shouldImportAsPrivate, notify, refreshPins, refreshMetadata]);
+  }, [resolveImportTarget, notify, refreshPins, refreshMetadata]);
 
   const handleImportDialog = async () => {
     const picked = await openDialog({
@@ -189,7 +242,8 @@ const MainApp: React.FC = () => {
     const paths = Array.isArray(picked) ? picked : [picked];
     if (paths.length === 0) return;
     try {
-      const added = await api.importFiles(paths, selectedBoardId, shouldImportAsPrivate);
+      const target = await resolveImportTarget();
+      const added = await api.importFiles(paths, target.boardId, target.isPrivate);
       notify(`Imported ${added.length} reference${added.length === 1 ? "" : "s"}`);
       await Promise.all([refreshPins(), refreshMetadata()]);
     } catch (err) {
@@ -327,6 +381,17 @@ const MainApp: React.FC = () => {
             <span>Include Private</span>
           </button>
 
+          {quickView === "sketchbooks" && (
+            <button
+              className="btn"
+              onClick={() => void handleCreateSketchbook()}
+              title="Create a new sketchbook"
+            >
+              <BookOpen size={15} />
+              <span>New Sketchbook</span>
+            </button>
+          )}
+
           {activeBoard && (
             <button
               className={`btn ${sketchbookMode ? "btn-primary" : ""}`}
@@ -372,19 +437,84 @@ const MainApp: React.FC = () => {
           />
         ) : pins.length === 0 ? (
           <div className="empty-state">
-            <Upload size={44} />
-            <div style={{ fontSize: 16, fontWeight: 600 }}>No references here yet</div>
-            <div style={{ maxWidth: 420 }}>
-              Drag & drop JPG, PNG, WebP, GIF, SVG, PDF, MP4/WebM, PSD, KRA, or CLIP files
-              anywhere in this window, press <strong>Ctrl+V</strong> to paste from clipboard, or
-              click <strong>Import</strong>.
+            {quickView === "sketchbooks" ? <BookOpen size={44} /> : <Upload size={44} />}
+            <div style={{ fontSize: 16, fontWeight: 600 }}>
+              {quickView === "sketchbooks" ? "No sketchbooks or pages yet" : "No references here yet"}
             </div>
-            <button className="btn btn-primary" onClick={() => void handleImportDialog()}>
-              <Plus size={15} /> Choose Files
-            </button>
+            <div style={{ maxWidth: 420 }}>
+              {quickView === "sketchbooks" ? (
+                <>
+                  Create a sketchbook or drop scanned pages here — Pinblr will create{" "}
+                  <strong>{visibleSketchbooks[0]?.name ?? "My Sketchbook"}</strong> and add your
+                  pages directly into it.
+                </>
+              ) : (
+                <>
+                  Drag & drop JPG, PNG, WebP, GIF, SVG, PDF, MP4/WebM, PSD, KRA, or CLIP files
+                  anywhere in this window, press <strong>Ctrl+V</strong> to paste from clipboard, or
+                  click <strong>Import</strong>.
+                </>
+              )}
+            </div>
+            {quickView === "sketchbooks" && visibleSketchbooks.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
+                {visibleSketchbooks.map((sb) => (
+                  <button
+                    key={sb.id}
+                    className="btn"
+                    onClick={() => {
+                      setQuickView(null);
+                      setSelectedBoardId(sb.id);
+                      setSketchbookMode(true);
+                    }}
+                  >
+                    <BookOpen size={14} />
+                    <span>{sb.name}</span>
+                    <span style={{ color: "var(--text-muted)", fontSize: 11 }}>{sb.pin_count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 8 }}>
+              {quickView === "sketchbooks" && (
+                <button className="btn" onClick={() => void handleCreateSketchbook()}>
+                  <BookOpen size={15} /> New Sketchbook
+                </button>
+              )}
+              <button className="btn btn-primary" onClick={() => void handleImportDialog()}>
+                <Plus size={15} /> Choose Files
+              </button>
+            </div>
           </div>
         ) : (
           <div className="grid-scroll">
+            {quickView === "sketchbooks" && visibleSketchbooks.length > 0 && (
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: 8,
+                  marginBottom: 14,
+                }}
+              >
+                {visibleSketchbooks.map((sb) => (
+                  <button
+                    key={sb.id}
+                    className="btn"
+                    onClick={() => {
+                      setQuickView(null);
+                      setSelectedBoardId(sb.id);
+                      setSketchbookMode(true);
+                    }}
+                  >
+                    <BookOpen size={14} />
+                    <span>{sb.name}</span>
+                    <span style={{ color: "var(--text-muted)", fontSize: 11 }}>{sb.pin_count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <MasonryGrid
               pins={pins}
               columns={columns}
@@ -438,7 +568,12 @@ const MainApp: React.FC = () => {
           <div className="drop-card">
             <Upload size={38} color="var(--accent)" />
             <div style={{ fontSize: 17, fontWeight: 700, marginTop: 10 }}>
-              Drop references into {activeBoard ? activeBoard.name : "Pinblr"}
+              Drop references into{" "}
+              {activeBoard
+                ? activeBoard.name
+                : quickView === "sketchbooks"
+                ? visibleSketchbooks[0]?.name ?? "My Sketchbook"
+                : "Pinblr"}
             </div>
             <div style={{ color: "var(--text-muted)", marginTop: 4 }}>
               Images, SVG, PDF, MP4/WebM, PSD, KRA, CLIP

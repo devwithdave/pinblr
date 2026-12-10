@@ -84,6 +84,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [creatingParent, setCreatingParent] = useState<string | null | "root">(null);
+  const [creatingSection, setCreatingSection] = useState<"boards" | "sketchbooks" | null>(null);
   const [newBoardName, setNewBoardName] = useState("");
   const [newIsSketchbook, setNewIsSketchbook] = useState(false);
   const [newIsPrivate, setNewIsPrivate] = useState(false);
@@ -134,9 +135,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [swatches]);
 
   const visibleBoards = showPrivateBoards ? boards : boards.filter((b) => !b.is_private);
+  const normalBoards = visibleBoards.filter((b) => !b.is_sketchbook);
+  const sketchbookBoards = visibleBoards.filter((b) => b.is_sketchbook);
 
-  const childrenOf = (parentId: string | null) =>
-    visibleBoards.filter((b) => (b.parent_id ?? null) === parentId);
+  const rootsOf = (list: Board[]) => {
+    const ids = new Set(list.map((b) => b.id));
+    return list.filter((b) => !b.parent_id || !ids.has(b.parent_id));
+  };
 
   const submitNewBoard = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -151,10 +156,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setNewIsSketchbook(false);
     setNewIsPrivate(false);
     setCreatingParent(null);
+    setCreatingSection(null);
   };
 
-  const renderBoardNode = (board: Board, depth = 0): React.ReactNode => {
-    const kids = childrenOf(board.id);
+  const renderBoardNode = (board: Board, list: Board[], depth = 0): React.ReactNode => {
+    const kids = list.filter((b) => (b.parent_id ?? null) === board.id);
     const hasKids = kids.length > 0;
     const isCollapsed = !!collapsed[board.id];
     const isActive = selectedBoardId === board.id;
@@ -214,6 +220,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               title="Add subsection"
               onClick={() => {
                 setCreatingParent(board.id);
+                setCreatingSection(board.is_sketchbook ? "sketchbooks" : "boards");
                 setNewIsSketchbook(board.is_sketchbook);
                 setNewIsPrivate(board.is_private);
               }}
@@ -262,8 +269,73 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-        {hasKids && !isCollapsed && kids.map((child) => renderBoardNode(child, depth + 1))}
+        {hasKids && !isCollapsed && kids.map((child) => renderBoardNode(child, list, depth + 1))}
       </div>
+    );
+  };
+
+  const renderCreateForm = (section: "boards" | "sketchbooks") => {
+    if (creatingParent === null || creatingSection !== section) return null;
+    return (
+      <form
+        onSubmit={submitNewBoard}
+        style={{
+          padding: "6px 8px",
+          marginBottom: 6,
+          background: "var(--bg-panel)",
+          borderRadius: 8,
+          border: "1px solid var(--border)",
+          display: "flex",
+          flexDirection: "column",
+          gap: 6,
+        }}
+      >
+        <input
+          className="input-box"
+          autoFocus
+          placeholder={
+            creatingParent === "root"
+              ? section === "sketchbooks"
+                ? "New sketchbook name..."
+                : "New board name..."
+              : "Subsection name..."
+          }
+          value={newBoardName}
+          onChange={(e) => setNewBoardName(e.target.value)}
+        />
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+          <input
+            type="checkbox"
+            checked={newIsSketchbook}
+            onChange={(e) => setNewIsSketchbook(e.target.checked)}
+          />
+          Sketchbook (page-flip mode)
+        </label>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+          <input
+            type="checkbox"
+            checked={newIsPrivate}
+            onChange={(e) => setNewIsPrivate(e.target.checked)}
+          />
+          Private (hidden by default)
+        </label>
+        <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+          <button
+            type="button"
+            className="btn"
+            style={{ padding: "4px 8px" }}
+            onClick={() => {
+              setCreatingParent(null);
+              setCreatingSection(null);
+            }}
+          >
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" style={{ padding: "4px 8px" }}>
+            Create
+          </button>
+        </div>
+      </form>
     );
   };
 
@@ -326,12 +398,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <div className="sidebar-section">
           <div className="section-label">
-            <span>Boards & Sections</span>
+            <span>Boards</span>
             <button
               className="icon-btn"
               title="New board"
               onClick={() => {
                 setCreatingParent("root");
+                setCreatingSection("boards");
                 setNewIsSketchbook(false);
                 setNewIsPrivate(quickView === "private");
               }}
@@ -340,65 +413,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
 
-          {creatingParent !== null && (
-            <form
-              onSubmit={submitNewBoard}
-              style={{
-                padding: "6px 8px",
-                marginBottom: 6,
-                background: "var(--bg-panel)",
-                borderRadius: 8,
-                border: "1px solid var(--border)",
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-              }}
-            >
-              <input
-                className="input-box"
-                autoFocus
-                placeholder={creatingParent === "root" ? "New board name..." : "Subsection name..."}
-                value={newBoardName}
-                onChange={(e) => setNewBoardName(e.target.value)}
-              />
-              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={newIsSketchbook}
-                  onChange={(e) => setNewIsSketchbook(e.target.checked)}
-                />
-                Sketchbook (page-flip mode)
-              </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={newIsPrivate}
-                  onChange={(e) => setNewIsPrivate(e.target.checked)}
-                />
-                Private board (hidden by default)
-              </label>
-              <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ padding: "4px 8px" }}
-                  onClick={() => setCreatingParent(null)}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary" style={{ padding: "4px 8px" }}>
-                  Create
-                </button>
-              </div>
-            </form>
-          )}
+          {renderCreateForm("boards")}
 
-          {childrenOf(null).length === 0 ? (
+          {rootsOf(normalBoards).length === 0 ? (
             <div style={{ padding: "4px 10px", fontSize: 12, color: "var(--text-muted)" }}>
               No boards yet. Click + to add one.
             </div>
           ) : (
-            childrenOf(null).map((b) => renderBoardNode(b, 0))
+            rootsOf(normalBoards).map((b) => renderBoardNode(b, normalBoards, 0))
+          )}
+        </div>
+
+        <div className="sidebar-section">
+          <div className="section-label">
+            <span>Sketchbooks</span>
+            <button
+              className="icon-btn"
+              title="New sketchbook"
+              onClick={() => {
+                setCreatingParent("root");
+                setCreatingSection("sketchbooks");
+                setNewIsSketchbook(true);
+                setNewIsPrivate(quickView === "private");
+              }}
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+
+          {renderCreateForm("sketchbooks")}
+
+          {rootsOf(sketchbookBoards).length === 0 ? (
+            <div style={{ padding: "4px 10px", fontSize: 12, color: "var(--text-muted)" }}>
+              No sketchbooks yet. Click + to add one.
+            </div>
+          ) : (
+            rootsOf(sketchbookBoards).map((b) => renderBoardNode(b, sketchbookBoards, 0))
           )}
         </div>
 

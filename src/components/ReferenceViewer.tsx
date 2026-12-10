@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Contrast,
@@ -59,6 +60,7 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
   const [newTag, setNewTag] = useState("");
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
   const [tagHighlight, setTagHighlight] = useState(-1);
+  const [collapsedBoards, setCollapsedBoards] = useState<Record<string, boolean>>({});
   const [localColors, setLocalColors] = useState<string[]>(pin.dominant_colors);
   const colorSaveTimerRef = useRef<number | null>(null);
   const [eyedropperActive, setEyedropperActive] = useState(false);
@@ -210,6 +212,80 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
     } else {
       colorSaveTimerRef.current = window.setTimeout(() => void commit(), 180);
     }
+  };
+
+  const renderBoardTree = (list: Board[], emptyLabel: string): React.ReactNode => {
+    if (list.length === 0) {
+      return <span style={{ fontSize: 12, color: "var(--text-muted)" }}>{emptyLabel}</span>;
+    }
+    const ids = new Set(list.map((b) => b.id));
+    const roots = list.filter((b) => !b.parent_id || !ids.has(b.parent_id));
+
+    const renderNode = (b: Board, depth = 0): React.ReactNode => {
+      const kids = list.filter((c) => (c.parent_id ?? null) === b.id);
+      const hasKids = kids.length > 0;
+      const isCollapsed = !!collapsedBoards[b.id];
+      return (
+        <div key={b.id}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+              paddingLeft: `${depth * 14}px`,
+              minHeight: 24,
+            }}
+          >
+            <button
+              type="button"
+              className="icon-btn"
+              style={{
+                visibility: hasKids ? "visible" : "hidden",
+                width: 18,
+                height: 18,
+                padding: 2,
+              }}
+              onClick={() =>
+                setCollapsedBoards((prev) => ({ ...prev, [b.id]: !prev[b.id] }))
+              }
+              title={isCollapsed ? "Expand" : "Collapse"}
+            >
+              {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+            </button>
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 12.5,
+                cursor: "pointer",
+                flex: 1,
+                minWidth: 0,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={pin.board_ids.includes(b.id)}
+                onChange={() => void toggleBoard(b.id)}
+              />
+              {b.is_private && <Lock size={11} color="var(--accent)" />}
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {b.name}
+              </span>
+            </label>
+          </div>
+          {hasKids && !isCollapsed && kids.map((k) => renderNode(k, depth + 1))}
+        </div>
+      );
+    };
+
+    return roots.map((r) => renderNode(r, 0));
   };
 
   const toggleBoard = async (boardId: string) => {
@@ -823,20 +899,21 @@ export const ReferenceViewer: React.FC<ReferenceViewerProps> = ({
 
           <div className="field-group">
             <label className="field-label">Boards</label>
-            <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 150, overflowY: "auto" }}>
-              {boards.map((b) => (
-                <label
-                  key={b.id}
-                  style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={pin.board_ids.includes(b.id)}
-                    onChange={() => void toggleBoard(b.id)}
-                  />
-                  <span>{b.name}</span>
-                </label>
-              ))}
+            <div style={{ display: "flex", flexDirection: "column", gap: 2, maxHeight: 160, overflowY: "auto" }}>
+              {renderBoardTree(
+                boards.filter((b) => !b.is_sketchbook),
+                "No boards yet."
+              )}
+            </div>
+          </div>
+
+          <div className="field-group">
+            <label className="field-label">Sketchbooks</label>
+            <div style={{ display: "flex", flexDirection: "column", gap: 2, maxHeight: 140, overflowY: "auto" }}>
+              {renderBoardTree(
+                boards.filter((b) => b.is_sketchbook),
+                "No sketchbooks yet."
+              )}
             </div>
           </div>
 
